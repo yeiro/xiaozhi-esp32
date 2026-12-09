@@ -824,7 +824,8 @@ void Application::HandleToggleChatEvent() {
     }
 
     if (!protocol_) {
-        ESP_LOGE(TAG, "Protocol not initialized");
+        ESP_LOGE(TAG, "Protocol not initialized (no internet)");
+        Alert(Lang::Strings::ERROR, Lang::Strings::SERVER_NOT_CONNECTED, "sad", Lang::Sounds::OGG_ERR_REG);
         return;
     }
 
@@ -856,9 +857,9 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 
     if (!protocol_->IsAudioChannelOpened()) {
         if (!protocol_->OpenAudioChannel()) {
-            // Return to idle so the device is not stuck in the connecting
-            // state (not every failure path reports a network error)
+            // Return to idle and clearly inform the user there is no internet connection
             SetDeviceState(kDeviceStateIdle);
+            Alert(Lang::Strings::ERROR, Lang::Strings::SERVER_NOT_CONNECTED, "sad", Lang::Sounds::OGG_ERR_REG);
             return;
         }
     }
@@ -884,7 +885,8 @@ void Application::HandleStartListeningEvent() {
     }
 
     if (!protocol_) {
-        ESP_LOGE(TAG, "Protocol not initialized");
+        ESP_LOGE(TAG, "Protocol not initialized (no internet)");
+        Alert(Lang::Strings::ERROR, Lang::Strings::SERVER_NOT_CONNECTED, "sad", Lang::Sounds::OGG_ERR_REG);
         return;
     }
 
@@ -992,10 +994,9 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 
     if (!protocol_->IsAudioChannelOpened()) {
         if (!protocol_->OpenAudioChannel()) {
-            // Return to idle so the device is not stuck in the connecting
-            // state (not every failure path reports a network error), and
-            // wake word detection is re-enabled by the idle state handler.
+            // Return to idle and clearly inform the user there is no internet connection
             SetDeviceState(kDeviceStateIdle);
+            Alert(Lang::Strings::ERROR, Lang::Strings::SERVER_NOT_CONNECTED, "sad", Lang::Sounds::OGG_ERR_REG);
             return;
         }
     }

@@ -13,6 +13,9 @@
 #include "i2c_device.h"
 
 #include <esp_log.h>
+#include <esp_sleep.h>
+#include <esp_wifi.h>
+#include <driver/rtc_io.h>
 #include <esp_lcd_panel_vendor.h>
 #include <driver/i2c_master.h>
 #include <driver/spi_master.h>
@@ -55,11 +58,15 @@ public:
         // Enable ALDO1(MIC)
         WriteReg(0x90, 0x03);
 
-        WriteReg(0x64, 0x02); // CV charger voltage setting to 4.1V
+        WriteReg(0x64, 0x03); // CV charger voltage setting to 4.2V (full LiPo capacity)
 
         WriteReg(0x61, 0x02); // set Main battery precharge current to 50mA
         WriteReg(0x62, 0x0A); // set Main battery charger current to 400mA ( 0x08-200mA, 0x09-300mA, 0x0A-400mA )
         WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
+    }
+
+    void DisablePeripheralsForSleep() {
+        WriteReg(0x90, 0x00); // Turn off ALDO1/ALDO2 (MIC/peripherals) during Deep Sleep
     }
 };
 
@@ -109,11 +116,15 @@ private:
     bool screen_sleeping_ = false;
     int last_watch_sec_ = -1;
     std::atomic<int> caracas_temp_c_{-999};
+    esp_lcd_panel_handle_t amoled_panel_ = nullptr;
 
     void WakeScreen() {
         last_activity_us_ = esp_timer_get_time();
         if (screen_sleeping_) {
             screen_sleeping_ = false;
+            if (amoled_panel_) {
+                esp_lcd_panel_disp_on_off(amoled_panel_, true);
+            }
             Board::GetInstance().GetBacklight()->RestoreBrightness();
             if (orb_obj_) {
                 lv_obj_invalidate(orb_obj_);
@@ -125,6 +136,9 @@ private:
         if (!screen_sleeping_) {
             screen_sleeping_ = true;
             Board::GetInstance().GetBacklight()->SetBrightness(0);
+            if (amoled_panel_) {
+                esp_lcd_panel_disp_on_off(amoled_panel_, false);
+            }
         }
     }
 
@@ -562,8 +576,17 @@ public:
                      bool mirror_y,
                      bool swap_xy)
         : SpiLcdDisplay(io_handle, panel_handle,
-                        width, height, offset_x, offset_y, mirror_x, mirror_y, swap_xy) {
+                        width, height, offset_x, offset_y, mirror_x, mirror_y, swap_xy),
+          amoled_panel_(panel_handle) {
         InitFibonacciSphere();
+    }
+
+    void ForceDisplayOff() {
+        screen_sleeping_ = true;
+        Board::GetInstance().GetBacklight()->SetBrightness(0);
+        if (amoled_panel_) {
+            esp_lcd_panel_disp_on_off(amoled_panel_, false);
+        }
     }
 
     ~CustomLcdDisplay() {
@@ -690,17 +713,68 @@ private:
     CustomBacklight* backlight_;
     PowerSaveTimer* power_save_timer_;
 
+    void EnterDeepSleep() {
+        ESP_LOGI(TAG, "Entering ESP32-S3 Deep Sleep (wake with side BOOT button)");
+        if (display_) {
+            display_->ForceDisplayOff();
+        }
+        esp_wifi_stop();
+        if (pmic_) {
+            pmic_->DisablePeripheralsForSleep();
+        }
+        // Wake up when side BOOT button (GPIO 0, active LOW) is pressed
+        rtc_gpio_init(BOOT_BUTTON_GPIO);
+        rtc_gpio_set_direction(BOOT_BUTTON_GPIO, RTC_GPIO_MODE_INPUT_ONLY);
+        rtc_gpio_pullup_en(BOOT_BUTTON_GPIO);
+        rtc_gpio_pulldown_dis(BOOT_BUTTON_GPIO);
+        esp_sleep_enable_ext0_wakeup(BOOT_BUTTON_GPIO, 0);
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_deep_sleep_start();
+    }
+
+    static void offline_sleep_watchdog_task(void* arg) {
+        auto* self = static_cast<WaveshareEsp32s3TouchAMOLED2inch06*>(arg);
+        int offline_sec = 0;
+        while (true) {
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            if (!self->pmic_ || !self->pmic_->IsDischarging()) {
+                offline_sec = 0;
+                continue;
+            }
+            auto st = Application::GetInstance().GetDeviceState();
+            if (st == kDeviceStateStarting) {
+                offline_sec += 2;
+                if (offline_sec >= 60) {
+                    ESP_LOGW(TAG, "No Wi-Fi for 60s on battery -> entering Deep Sleep to save battery");
+                    self->EnterDeepSleep();
+                }
+            } else {
+                offline_sec = 0;
+            }
+        }
+    }
+
     void InitializePowerSaveTimer() {
-        power_save_timer_ = new PowerSaveTimer(-1, 60, 300);
+        // 45s -> Light Sleep (80MHz + WakeNet/MIC paused, screen off)
+        // 180s (3 min idle on battery) -> True ESP32-S3 Deep Sleep (<1mA, wake on BOOT button)
+        power_save_timer_ = new PowerSaveTimer(80, 45, 180);
         power_save_timer_->OnEnterSleepMode([this]() {
             GetDisplay()->SetPowerSaveMode(true);
-            GetBacklight()->SetBrightness(20); });
+            if (display_) {
+                display_->ForceDisplayOff();
+            } else {
+                GetBacklight()->SetBrightness(0);
+            }
+        });
         power_save_timer_->OnExitSleepMode([this]() {
             GetDisplay()->SetPowerSaveMode(false);
-            GetBacklight()->RestoreBrightness(); });
-        power_save_timer_->OnShutdownRequest([this](){ 
-            pmic_->PowerOff(); });
+            GetBacklight()->RestoreBrightness();
+        });
+        power_save_timer_->OnShutdownRequest([this]() {
+            EnterDeepSleep();
+        });
         power_save_timer_->SetEnabled(true);
+        xTaskCreate(offline_sleep_watchdog_task, "offline_sleep", 3072, this, 1, nullptr);
     }
 
     void InitializeCodecI2c() {

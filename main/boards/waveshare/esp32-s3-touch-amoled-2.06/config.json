@@ -9,7 +9,9 @@
                 "CONFIG_USE_WECHAT_MESSAGE_STYLE=n",
                 "CONFIG_USE_DEVICE_AEC=y",
                 "CONFIG_LV_FONT_MONTSERRAT_48=y",
-                "CONFIG_LV_FONT_MONTSERRAT_20=y"
+                "CONFIG_LV_FONT_MONTSERRAT_20=y",
+                "CONFIG_PM_ENABLE=y",
+                "CONFIG_FREERTOS_USE_TICKLESS_IDLE=y"
             ]
         }
     ]
